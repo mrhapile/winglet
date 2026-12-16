@@ -29,12 +29,27 @@ final class WingletApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: "Request Screen Recording", action: #selector(requestRecording), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Capture screen state", action: #selector(capture), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Run test action", action: #selector(runTest), keyEquivalent: "").target = self
         toggle.target = self
         toggle.action = #selector(toggleSession)
         menu.addItem(toggle)
         menu.addItem(withTitle: "Quit Winglet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menuNeedsUpdate(menu)
         item.menu = menu
+        if CommandLine.arguments.contains("--smoke-action") {
+            DispatchQueue.main.async {
+                self.toggleSession()
+                menu.performActionForItem(at: menu.indexOfItem(withTarget: self, andAction: #selector(self.runTest)))
+            }
+        }
+        if CommandLine.arguments.contains("--request-accessibility") {
+            DispatchQueue.main.async {
+                self.requestAccessibility()
+                self.menuNeedsUpdate(menu)
+                print(self.accessibility.title, self.recording.title)
+                fflush(stdout)
+            }
+        }
         if CommandLine.arguments.contains("--smoke-capture") {
             DispatchQueue.main.async {
                 menu.performActionForItem(at: menu.indexOfItem(withTarget: self, andAction: #selector(self.capture)))
@@ -73,6 +88,27 @@ final class WingletApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                let menu = item.menu {
                 menu.performActionForItem(at: menu.indexOfItem(withTarget: self, andAction: #selector(requestRecording)))
             }
+        }
+    }
+
+    private var testing = false
+
+    @objc private func runTest() {
+        guard !testing else { return }
+        testing = true
+        pill.show()
+        Task { @MainActor in
+            defer { testing = false }
+            let result: String
+            do {
+                try await ActionExecutor.testTextEdit(session: session)
+                result = "PASS · TextEdit AX read-back"
+            } catch {
+                result = "FAIL · " + error.localizedDescription
+            }
+            session.lastAction = result
+            print(result)
+            fflush(stdout)
         }
     }
 

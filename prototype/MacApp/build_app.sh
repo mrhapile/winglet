@@ -19,5 +19,14 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app"
+identity="Winglet Dev"
+fingerprint=$(security find-identity -v -p codesigning | awk -F'"' -v name="$identity" '$2 == name {split($1, fields, " "); print fields[2]}')
+if ! [[ "$fingerprint" =~ ^[A-Fa-f0-9]{40}$ ]]; then
+    echo "Expected exactly one valid Winglet Dev signing identity" >&2
+    exit 1
+fi
+# Pin the signing certificate, so changes to the executable do not change the requirement.
+codesign --force --sign "$fingerprint" \
+    -r="designated => identifier \"com.mrhapile.winglet\" and certificate leaf = H\"$fingerprint\"" "$app"
 codesign --verify --strict "$app"
+codesign -d -r- "$app"

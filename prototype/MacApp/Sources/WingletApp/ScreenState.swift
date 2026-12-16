@@ -4,6 +4,7 @@ struct ScreenState: Codable {
     let timestamp: Date
     let appName: String
     let bundleID: String
+    let pid: pid_t
     let permissions: Permissions.Status
     let screenshotPath: String?
     let screenshot: ScreenCapture.Metadata?
@@ -31,7 +32,7 @@ func captureScreenState() async -> ScreenState {
     let elements = permissions.accessibility ? app.map { AXTreeReader.read(pid: $0.processIdentifier) } ?? [] : []
     let metadata = await image?.metadata
     let elapsed = start.duration(to: .now).components
-    return ScreenState(timestamp: timestamp, appName: app?.localizedName ?? "", bundleID: app?.bundleIdentifier ?? "",
+    return ScreenState(timestamp: timestamp, appName: app?.localizedName ?? "", bundleID: app?.bundleIdentifier ?? "", pid: app?.processIdentifier ?? -1,
                        permissions: permissions, screenshotPath: metadata?.path, screenshot: metadata,
                        elements: elements, elapsedMs: Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000))
 }
