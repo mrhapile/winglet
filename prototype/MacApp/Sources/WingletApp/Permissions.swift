@@ -2,7 +2,7 @@ import ApplicationServices
 import CoreGraphics
 
 enum Permissions {
-    struct Status {
+    struct Status: Codable {
         let accessibility: Bool
         let screenRecording: Bool
     }

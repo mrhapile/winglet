@@ -1,18 +1,89 @@
 import AppKit
-import SwiftUI
 
 @main
-struct WingletApp: App {
-    init() {
-        NSApplication.shared.setActivationPolicy(.accessory)
+final class WingletApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let session = SessionState()
+    private lazy var pill = PillWindow(session: session)
+    private lazy var takeover = TakeoverMonitor(session: session)
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let accessibility = NSMenuItem()
+    private let recording = NSMenuItem()
+    private let toggle = NSMenuItem()
+
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        let delegate = WingletApp()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { app.run() }
     }
 
-    var body: some Scene {
-        MenuBarExtra("Winglet", systemImage: "paperplane") {
-            Button("Quit Winglet") {
-                NSApplication.shared.terminate(nil)
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        item.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "Winglet")
+        item.button?.toolTip = "Winglet"
+        let menu = NSMenu(title: "Winglet")
+        menu.delegate = self
+        menu.addItem(accessibility)
+        menu.addItem(withTitle: "Request Accessibility", action: #selector(requestAccessibility), keyEquivalent: "").target = self
+        menu.addItem(recording)
+        menu.addItem(withTitle: "Request Screen Recording", action: #selector(requestRecording), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Capture screen state", action: #selector(capture), keyEquivalent: "").target = self
+        toggle.target = self
+        toggle.action = #selector(toggleSession)
+        menu.addItem(toggle)
+        menu.addItem(withTitle: "Quit Winglet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menuNeedsUpdate(menu)
+        item.menu = menu
+        if CommandLine.arguments.contains("--smoke-capture") {
+            DispatchQueue.main.async {
+                menu.performActionForItem(at: menu.indexOfItem(withTarget: self, andAction: #selector(self.capture)))
             }
-            .keyboardShortcut("q")
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let status = Permissions.status()
+        accessibility.title = "Accessibility: " + (status.accessibility ? "Granted" : "Missing")
+        recording.title = "Screen Recording: " + (status.screenRecording ? "Granted" : "Missing")
+        toggle.title = session.active ? "Pause Session" : "Start Session"
+    }
+
+    @objc private func requestAccessibility() { Permissions.requestAccessibility() }
+    @objc private func requestRecording() { Permissions.requestScreenRecording() }
+
+    private var capturing = false
+
+    @objc private func capture() {
+        guard !capturing else { return }
+        capturing = true
+        Task { @MainActor in
+            defer { capturing = false }
+            let state = await captureScreenState()
+            do {
+                try state.save()
+                session.lastAction = "\(state.elements.count) elements · \(state.elapsedMs) ms"
+            } catch {
+                session.lastAction = "Could not save screen state"
+            }
+            pill.show()
+            if !state.permissions.screenRecording,
+               CommandLine.arguments.contains("--smoke-capture"),
+               CommandLine.arguments.contains("--request-recording-if-missing"),
+               let menu = item.menu {
+                menu.performActionForItem(at: menu.indexOfItem(withTarget: self, andAction: #selector(requestRecording)))
+            }
+        }
+    }
+
+    @objc private func toggleSession() {
+        if session.active {
+            session.pause("Paused from menu")
+        } else {
+            takeover.reset()
+            session.lastAction = "Waiting for Muse"
+            session.state = .listening
+            pill.show()
         }
     }
 }
