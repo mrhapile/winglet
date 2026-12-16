@@ -26,18 +26,21 @@ private func attribute(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
 @MainActor
 final class ActionExecutor {
     private let session: SessionState
+    private let pauseCount: Int
+    private var typingDelay: Duration = .milliseconds(6)
     private let snapshot: ScreenState
     private let root: AXUIElement
 
     init(session: SessionState, state: ScreenState) {
         self.session = session
+        pauseCount = session.pauseCount
         snapshot = state
         root = AXUIElementCreateApplication(state.pid)
         AXUIElementSetMessagingTimeout(root, 0.25)
     }
 
     private func check() throws {
-        guard session.active, !Task.isCancelled else { throw Failure("Session inactive or paused") }
+        guard session.active, session.pauseCount == pauseCount, !Task.isCancelled else { throw Failure("Session inactive or paused") }
         guard snapshot.pid > 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == snapshot.pid
         else { throw Failure("Frontmost app changed") }
     }
@@ -65,7 +68,14 @@ final class ActionExecutor {
               let size = attribute(node, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID(),
               AXValueGetValue(size as! AXValue, .cgSize, &s),
               CGRect(origin: p, size: s) == info.frame else { throw Failure("Missing or stale frame") }
-        return CGPoint(x: info.frame.midX, y: info.frame.midY)
+        let point = CGPoint(x: info.frame.midX, y: info.frame.midY)
+        var hit: AXUIElement?
+        var pid: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
+                                                Float(point.y), &hit) == .success,
+              let hit, AXUIElementGetPid(hit, &pid) == .success, pid == snapshot.pid
+        else { throw Failure("Target is obscured") }
+        return point
     }
 
     private func key(_ code: CGKeyCode, _ flags: CGEventFlags, text: [UniChar]? = nil) throws {
@@ -92,8 +102,8 @@ final class ActionExecutor {
                   let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
             else { throw Failure("Cannot create click") }
             try check()
-            down.postToPid(snapshot.pid)
-            up.postToPid(snapshot.pid)
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
         case let .typeText(id, text):
             let (node, info) = try resolve(id)
             guard info.role != "AXSecureTextField", attribute(node, kAXSubroleAttribute) as? String != "AXSecureTextField"
@@ -103,7 +113,7 @@ final class ActionExecutor {
             guard status == .success || attribute(node, kAXFocusedAttribute) as? Bool == true
             else { throw Failure("AX focus failed \(status.rawValue)") }
             for scalar in text.unicodeScalars {
-                try await Task.sleep(for: .milliseconds(6))
+                try await Task.sleep(for: typingDelay)
                 try check()
                 guard let focused = attribute(root, kAXFocusedUIElementAttribute), CFEqual(node, focused)
                 else { throw Failure("Focus changed") }
@@ -117,7 +127,7 @@ final class ActionExecutor {
                                       wheel1: dy, wheel2: dx, wheel3: 0) else { throw Failure("Cannot create scroll") }
             event.location = try center(node, info)
             try check()
-            event.postToPid(snapshot.pid)
+            event.post(tap: .cghidEventTap)
         }
     }
 
@@ -142,13 +152,15 @@ final class ActionExecutor {
 }
 
 extension ActionExecutor {
-    static func testTextEdit(session: SessionState) async throws {
+    static func testTextEdit(session: SessionState, slow: Bool = false) async throws {
         guard session.active else { throw Failure("Start a session first") }
         let workspace = NSWorkspace.shared
         guard let editor = workspace.urlForApplication(withBundleIdentifier: "com.apple.TextEdit")
         else { throw Failure("TextEdit unavailable") }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("Winglet-\(UUID()).txt")
-        try Data().write(to: file, options: .withoutOverwriting)
+        // Give the slow test a scrollable document. Select this fixture before typing.
+        let fixture = slow ? (1...200).map { "Winglet test line " + String($0) }.joined(separator: "\n") : ""
+        try Data(fixture.utf8).write(to: file, options: .withoutOverwriting)
         let app = try await workspace.open([file], withApplicationAt: editor, configuration: .init())
         let root = AXUIElementCreateApplication(app.processIdentifier)
         func testDocumentFocused() -> Bool {
@@ -170,8 +182,12 @@ extension ActionExecutor {
         guard let focused = attribute(root, kAXFocusedUIElementAttribute),
               let area = before.elements.first(where: {
                   guard $0.role == "AXTextArea", let (node, _) = try? executor.resolve($0.id) else { return false }
-                  return CFEqual(node, focused) && attribute(node, kAXValueAttribute) as? String == ""
-              }) else { throw Failure("No focused blank AXTextArea") }
+                  return CFEqual(node, focused) && attribute(node, kAXValueAttribute) as? String == fixture
+              }) else { throw Failure("No matching focused AXTextArea") }
+        if slow {
+            try await executor.slowTest(area: area, fixture: fixture)
+            return
+        }
         let text = "Winglet test 123"
         let results = await executor.execute([.typeText(elementID: area.id, text: text)])
         guard results.first?.ok == true else { throw Failure(results.first?.error ?? "No result") }
@@ -181,5 +197,64 @@ extension ActionExecutor {
               let (node, _) = try? ActionExecutor(session: session, state: after).resolve(area.id),
               CFEqual(node, focused), attribute(node, kAXValueAttribute) as? String == text
         else { throw Failure("AX text read-back mismatch") }
+    }
+}
+
+extension ActionExecutor {
+    private func slowTest(area: UIElementInfo, fixture: String) async throws {
+        let (node, _) = try resolve(area.id)
+        func range(_ key: String) -> CFRange? {
+            var result = CFRange()
+            guard let value = attribute(node, key), CFGetTypeID(value) == AXValueGetTypeID(),
+                  AXValueGetValue(value as! AXValue, .cfRange, &result) else { return nil }
+            return result
+        }
+        func run(_ action: Action) async throws {
+            let results = await execute([action])
+            if let error = results.first?.error { throw Failure(error) }
+            try await Task.sleep(for: .milliseconds(300))
+            try check()
+        }
+        // A text area's full frame can extend far beyond the visible window.
+        guard let viewport = snapshot.elements.last(where: {
+            $0.role == "AXScrollArea" && area.id.hasPrefix($0.id + ".")
+        }) else { throw Failure("Missing TextEdit scroll area") }
+        let initial = range(kAXVisibleCharacterRangeAttribute)?.location
+        try await run(.scroll(elementID: viewport.id, dx: 0, dy: -350))
+        let moved = range(kAXVisibleCharacterRangeAttribute)?.location
+        print("scroll visible start", initial as Any, moved as Any)
+        let start = range(kAXSelectedTextRangeAttribute)?.location
+        try await run(.click(elementID: viewport.id))
+        let caret = range(kAXSelectedTextRangeAttribute)?.location
+        print("click caret", start as Any, caret as Any)
+        try await run(.keyPress(keyCode: 0, modifiers: .maskCommand))
+        guard attribute(node, kAXSelectedTextAttribute) as? String == fixture else {
+            throw Failure("Cmd+A failed to select the test fixture")
+        }
+        print("Cmd+A verified", fixture.count)
+        typingDelay = .milliseconds(150)
+        let text = String(repeating: "Winglet is typing slowly so you can pause it with a mouse movement or two quick presses of Escape. ", count: 6)
+        session.lastAction = "Slow typing test"
+        var atPause: String?
+        let observation = session.$state.sink { state in
+            if state == .paused { atPause = attribute(node, kAXValueAttribute) as? String }
+        }
+        defer { observation.cancel() }
+        print("Typing started")
+        fflush(stdout)
+        let results = await execute([.typeText(elementID: area.id, text: text)])
+        guard let error = results.first?.error else {
+            throw Failure("Test completed without takeover")
+        }
+        guard let paused = atPause else { throw Failure(error) }
+        try await Task.sleep(for: .seconds(1))
+        let after = attribute(node, kAXValueAttribute) as? String
+        print("executor=\(error) atPause=\(paused.count) after1s=\(after?.count ?? -1) unchanged=\(after == paused)")
+        guard let initial, let moved, moved > initial, let start, let caret, start != caret else {
+            throw Failure("Scroll or click not verified")
+        }
+        guard session.state == .paused, !paused.isEmpty, text.hasPrefix(paused), after == paused else {
+            throw Failure("Takeover read-back failed")
+        }
     }
 }
