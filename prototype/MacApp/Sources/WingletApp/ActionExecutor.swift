@@ -90,6 +90,14 @@ final class ActionExecutor {
         }
     }
 
+    private func taggedSource() throws -> CGEventSource {
+        guard let source = CGEventSource(stateID: .combinedSessionState) else {
+            throw Failure("Cannot create tagged HID source")
+        }
+        source.userData = TakeoverMonitor.syntheticTag
+        return source
+    }
+
     private func perform(_ action: Action) async throws {
         try check()
         switch action {
@@ -98,8 +106,9 @@ final class ActionExecutor {
             try check()
             if AXUIElementPerformAction(node, kAXPressAction as CFString) == .success { return }
             let point = try center(node, info)
-            guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
-                  let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+            let source = try taggedSource()
+            guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+                  let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
             else { throw Failure("Cannot create click") }
             try check()
             down.post(tap: .cghidEventTap)
@@ -123,7 +132,7 @@ final class ActionExecutor {
             try key(code, flags)
         case let .scroll(id, dx, dy):
             let (node, info) = try resolve(id)
-            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+            guard let event = CGEvent(scrollWheelEvent2Source: try taggedSource(), units: .pixel, wheelCount: 2,
                                       wheel1: dy, wheel2: dx, wheel3: 0) else { throw Failure("Cannot create scroll") }
             event.location = try center(node, info)
             try check()

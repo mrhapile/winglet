@@ -126,8 +126,8 @@ final class WingletApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if session.active {
             session.pause("Paused from menu")
         } else {
-            takeover.reset()
             session.lastAction = "Waiting for Muse"
+            takeover.reset()
             session.state = .listening
             pill.show()
         }
