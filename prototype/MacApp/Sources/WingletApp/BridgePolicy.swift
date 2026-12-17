@@ -12,6 +12,7 @@ func number(_ value: Any?) -> Double? {
 }
 
 struct BridgePolicy {
+    static let maxDurationMs = 30_000
     static let blockedApps: Set<String> = ["1password", "bitwarden", "dashlane", "keepassxc",
         "keychain access", "lastpass", "nordpass", "proton pass", "muse"]
     static let fragments = ["/.ssh/", "/.aws/", "/.gnupg/", "/keychains/", "id_rsa", "id_ed25519",
@@ -60,6 +61,7 @@ struct BridgePolicy {
             guard let ms = number(duration), ms > 0, Int(exactly: ms) != nil else {
                 return reasons + ["durationMs must be a positive integer"]
             }
+            if ms > Double(maxDurationMs) { reasons.append("durationMs must not exceed \(maxDurationMs)") }
         }
         if ["text", "label"].contains(norm(a["shape"])) && norm(a["text"]).isEmpty {
             reasons.append("label requires text")

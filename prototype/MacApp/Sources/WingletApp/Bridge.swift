@@ -37,7 +37,7 @@ final class Bridge {
                 "shape":["type":"string","enum":["circle","arrow","label","box","text"]] as Object,
                 "text":["type":"string","maxLength":200] as Object,
                 "rect":coordinates(4), "point":coordinates(2),
-                "durationMs":["type":"integer","minimum":1,"default":4000] as Object
+                "durationMs":["type":"integer","minimum":1,"maximum":BridgePolicy.maxDurationMs,"default":4000] as Object
             ] as Object
         }
         return ["name":name,"description":description,"inputSchema":schema]
@@ -88,8 +88,10 @@ final class Bridge {
             return ["ok":true,"annotated":true,"stub":false]
         case "screen.state":
             last = nil
-            guard let app = NSWorkspace.shared.frontmostApplication,
-                  !BridgePolicy.blockedApps.contains(norm(app.localizedName)) else { return denied("app is blocklisted") }
+            guard let app = NSWorkspace.shared.frontmostApplication else { return denied("No frontmost application") }
+            if let name = app.localizedName, BridgePolicy.blockedApps.contains(norm(name)) {
+                return denied("App is blocklisted: \(name)")
+            }
             let state = await captureScreenState(includeImage: false, focusedOnly: true)
             guard app.processIdentifier == state.pid, app.isActive,
                   !BridgePolicy.blockedApps.contains(norm(state.appName)) else { return denied("Frontmost app changed") }
