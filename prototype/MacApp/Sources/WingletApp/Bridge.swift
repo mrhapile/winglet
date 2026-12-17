@@ -9,9 +9,10 @@ final class Bridge {
     private var last: ScreenState?
     private var executing = false
     private var stopped = false
-    private(set) var annotations = [Object]()
+    private let overlay: AnnotationOverlay
 
     init(session: SessionState, start: @escaping () -> Void, busy: @escaping () -> Bool) {
+        overlay = AnnotationOverlay(session: session)
         self.session = session
         self.start = start
         self.busy = busy
@@ -22,15 +23,22 @@ final class Bridge {
         ("ui.act", "Click, scroll, type or fill by element_id, drag to to_element_id, key, wait (ms) or open_app (app name, last). Set approved=true per sensitive action."),
         ("session.start", "Start or resume input."),
         ("session.stop", "Pause input immediately."),
-        ("overlay.annotate", "Record a teaching annotation.")
+        ("overlay.annotate", "Draw a circle, arrow or label. Use rect [x,y,w,h] or point [x,y] in macOS points from the main display top-left. Default 4000 ms.")
     ].map { name, description in
         var schema: Object = ["type":"object", "properties": Object()]
         if name == "ui.act" {
             schema["properties"] = ["actions": ["type":"array", "items":["type":"object"], "maxItems":20] as Object]
             schema["required"] = ["actions"]
         } else if name == "overlay.annotate" {
-            schema["properties"] = ["shape":["type":"string"], "text":["type":"string"],
-                                    "rect":["type":"array","items":["type":"number"]] as Object] as Object
+            func coordinates(_ size: Int) -> Object {
+                ["type":"array","items":["type":"number"],"minItems":size,"maxItems":size]
+            }
+            schema["properties"] = [
+                "shape":["type":"string","enum":["circle","arrow","label","box","text"]] as Object,
+                "text":["type":"string","maxLength":200] as Object,
+                "rect":coordinates(4), "point":coordinates(2),
+                "durationMs":["type":"integer","minimum":1,"default":4000] as Object
+            ] as Object
         }
         return ["name":name,"description":description,"inputSchema":schema]
     }
@@ -63,6 +71,7 @@ final class Bridge {
     private func call(_ name: String, _ args: Object) async -> Object {
         switch name {
         case "session.stop":
+            overlay.clear()
             stopped = true
             session.pause("Bridge stopped")
             last = nil
@@ -74,9 +83,8 @@ final class Bridge {
         case "overlay.annotate":
             let errors = BridgePolicy.annotation(args)
             guard errors.isEmpty else { return ["ok":false,"blocked":errors] }
-            let annotation = args.filter { ["shape","rect","text","app"].contains($0.key) }
-            if annotations.count == 100 { annotations.removeFirst() }
-            annotations.append(annotation)
+            guard !stopped, session.state != .paused else { return denied("Session paused") }
+            guard overlay.show(args) else { return denied("Target outside main display") }
             return ["ok":true,"annotated":true,"stub":false]
         case "screen.state":
             last = nil

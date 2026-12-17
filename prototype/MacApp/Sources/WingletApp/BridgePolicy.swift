@@ -42,9 +42,28 @@ struct BridgePolicy {
 
     static func annotation(_ a: Object) -> [String] {
         var reasons = [String]()
-        if !["", "circle", "box", "arrow", "text"].contains(norm(a["shape"])) ||
+        if !["", "circle", "box", "arrow", "text", "label"].contains(norm(a["shape"])) ||
             (a["shape"] != nil && !(a["shape"] is String)) { reasons.append("unsupported annotation shape") }
         if !valid(a["rect"], length: 4) { reasons.append("rect must be [x, y, w, h] with each value in 0..1000") }
+        let rect = a["rect"] as? [Any]
+        let point = a["point"] as? [Any]
+        if (a["rect"] == nil) == (a["point"] == nil) || (rect == nil && point == nil) {
+            reasons.append("provide exactly one rect or point")
+        }
+        if let rect, rect.count == 4, (number(rect[2]) ?? 0) <= 0 || (number(rect[3]) ?? 0) <= 0 {
+            reasons.append("rect requires positive width and height")
+        }
+        if let point, point.count != 2 || point.contains(where: { (number($0) ?? -1) < 0 }) {
+            reasons.append("point must be [x, y] in screen points")
+        }
+        if let duration = a["durationMs"] {
+            guard let ms = number(duration), ms > 0, Int(exactly: ms) != nil else {
+                return reasons + ["durationMs must be a positive integer"]
+            }
+        }
+        if ["text", "label"].contains(norm(a["shape"])) && norm(a["text"]).isEmpty {
+            reasons.append("label requires text")
+        }
         if let text = a["text"], (text as? String)?.unicodeScalars.count ?? 201 > 200 {
             reasons.append("annotation text exceeds 200 characters")
         }
