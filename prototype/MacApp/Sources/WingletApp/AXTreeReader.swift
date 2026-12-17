@@ -10,9 +10,14 @@ struct UIElementInfo: Codable {
 }
 
 enum AXTreeReader {
-    static func read(pid: pid_t) -> [UIElementInfo] {
+    static func read(pid: pid_t, focusedOnly: Bool = false) -> [UIElementInfo] {
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.25)
+        var focused: CFTypeRef?
+        if focusedOnly {
+            guard AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &focused) == .success,
+                  focused != nil else { return [] }
+        }
         var result = [UIElementInfo]()
         var visited = 0
 
@@ -42,13 +47,14 @@ enum AXTreeReader {
             }
             let frame = CGRect(origin: point, size: size)
             if !label.isEmpty || !frame.isEmpty {
-                result.append(UIElementInfo(id: path, role: role, label: label, frame: frame,
+                result.append(UIElementInfo(id: path, role: secure ? "AXSecureTextField" : role, label: label, frame: frame,
                     enabled: attr(kAXEnabledAttribute) as? Bool ?? true))
             }
             guard !secure, depth < 12, visited < 400,
                   let children = attr(kAXChildrenAttribute) as? [AXUIElement] else { return }
             for (index, child) in children.enumerated() {
                 if visited >= 400 { break }
+                if depth == 0, let focused, !CFEqual(child, focused) { continue }
                 walk(child, "\(path).\(index)", depth + 1)
             }
         }

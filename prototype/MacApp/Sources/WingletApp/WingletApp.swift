@@ -2,6 +2,7 @@ import AppKit
 
 @main
 final class WingletApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var server: BridgeServer?
     private let session = SessionState()
     private lazy var pill = PillWindow(session: session)
     private lazy var takeover = TakeoverMonitor(session: session)
@@ -37,6 +38,12 @@ final class WingletApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: "Quit Winglet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menuNeedsUpdate(menu)
         item.menu = menu
+        let bridge = Bridge(session: session, start: { [weak self] in
+            guard let self, !self.session.active else { return }
+            self.toggleSession()
+        }, busy: { [weak self] in self?.testing ?? true })
+        do { server = try BridgeServer(bridge: bridge) }
+        catch { print("Winglet bridge setup failed: \(error)") }
         if CommandLine.arguments.contains("--smoke-slow") {
             DispatchQueue.main.async {
                 menu.performActionForItem(at: menu.indexOfItem(withTarget: self, andAction: #selector(self.slowTest)))
@@ -102,7 +109,7 @@ final class WingletApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func slowTest() { runTestMode(slow: true) }
 
     private func runTestMode(slow: Bool) {
-        guard !testing else { return }
+        guard !testing, session.state != .working else { return }
         if slow && !session.active { toggleSession() }
         testing = true
         pill.show()

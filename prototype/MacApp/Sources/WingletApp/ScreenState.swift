@@ -23,13 +23,13 @@ struct ScreenState: Codable {
     }
 }
 
-func captureScreenState() async -> ScreenState {
+func captureScreenState(includeImage: Bool = true, focusedOnly: Bool = false) async -> ScreenState {
     let start = ContinuousClock.now
     let timestamp = Date()
     let app = NSWorkspace.shared.frontmostApplication
     let permissions = Permissions.status()
-    async let image = permissions.screenRecording ? try? ScreenCapture.capture() : nil
-    let elements = permissions.accessibility ? app.map { AXTreeReader.read(pid: $0.processIdentifier) } ?? [] : []
+    async let image = includeImage && permissions.screenRecording ? try? ScreenCapture.capture() : nil
+    let elements = permissions.accessibility ? app.map { AXTreeReader.read(pid: $0.processIdentifier, focusedOnly: focusedOnly) } ?? [] : []
     let metadata = await image?.metadata
     let elapsed = start.duration(to: .now).components
     return ScreenState(timestamp: timestamp, appName: app?.localizedName ?? "", bundleID: app?.bundleIdentifier ?? "", pid: app?.processIdentifier ?? -1,

@@ -1,6 +1,9 @@
 import AppKit
 
 enum Action {
+    case openApp(URL)
+    case drag(from: String, to: String)
+    case wait(milliseconds: Int)
     case click(elementID: String)
     case typeText(elementID: String, text: String)
     case keyPress(keyCode: CGKeyCode, modifiers: CGEventFlags)
@@ -45,6 +48,30 @@ final class ActionExecutor {
         else { throw Failure("Frontmost app changed") }
     }
 
+    private var pinned = [String: AXUIElement]()
+
+    // Preflight every target before the first event, then recheck on use.
+    func preflight(_ actions: [Action]) throws {
+        try check()
+        for action in actions {
+            switch action {
+            case .click(let id), .typeText(let id, _), .scroll(let id, _, _):
+                let (node, info) = try resolve(id)
+                pinned[id] = node
+                _ = try resolve(id)
+                if case .scroll = action { _ = try center(node, info) }
+            case let .drag(from, to):
+                for id in [from, to] {
+                    let (node, info) = try resolve(id)
+                    pinned[id] = node
+                    _ = try resolve(id)
+                    _ = try center(node, info)
+                }
+            case .keyPress, .wait, .openApp: break
+            }
+        }
+    }
+
     private func resolve(_ id: String) throws -> (AXUIElement, UIElementInfo) {
         guard let info = snapshot.elements.first(where: { $0.id == id }) else { throw Failure("Unknown element \(id)") }
         var node = root
@@ -56,6 +83,16 @@ final class ActionExecutor {
         guard attribute(node, kAXRoleAttribute) as? String == info.role,
               info.enabled, attribute(node, kAXEnabledAttribute) as? Bool != false
         else { throw Failure("Changed or disabled element \(id)") }
+        if let original = pinned[id] {
+            let title = attribute(node, kAXTitleAttribute) as? String ?? ""
+            let value = attribute(node, kAXValueAttribute)
+            let text = value as? String ?? (value as? NSNumber)?.stringValue ?? ""
+            let description = attribute(node, kAXDescriptionAttribute) as? String ?? ""
+            let label = [title, text, description].first { !$0.isEmpty } ?? ""
+            guard CFEqual(node, original), label == info.label,
+                  attribute(node, kAXSubroleAttribute) as? String != "AXSecureTextField"
+            else { throw Failure("Target changed or secure") }
+        }
         return (node, info)
     }
 
@@ -101,6 +138,30 @@ final class ActionExecutor {
     private func perform(_ action: Action) async throws {
         try check()
         switch action {
+        case let .openApp(url):
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        case let .drag(from, to):
+            let (first, startInfo) = try resolve(from)
+            let (last, endInfo) = try resolve(to)
+            let start = try center(first, startInfo)
+            let end = try center(last, endInfo)
+            let source = try taggedSource()
+            func mouse(_ type: CGEventType, _ point: CGPoint) throws -> CGEvent {
+                guard let event = CGEvent(mouseEventSource: source, mouseType: type,
+                                          mouseCursorPosition: point, mouseButton: .left)
+                else { throw Failure("Cannot create drag") }
+                return event
+            }
+            let down = try mouse(.leftMouseDown, start)
+            let move = try mouse(.leftMouseDragged, end)
+            let up = try mouse(.leftMouseUp, end)
+            try check()
+            down.post(tap: .cghidEventTap)
+            move.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+        case let .wait(milliseconds):
+            try await Task.sleep(for: .milliseconds(milliseconds))
+            try check()
         case let .click(id):
             let (node, info) = try resolve(id)
             try check()
