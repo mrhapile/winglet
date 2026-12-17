@@ -18,23 +18,10 @@ final class BridgeServer {
             appropriateFor: nil, create: true).appendingPathComponent("Winglet")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
-        // Rotate at launch. Keep the bootstrap key outside the checkout and out of logs.
-        token = UUID().uuidString + UUID().uuidString
-        let key = dir.appendingPathComponent("bridge.key")
-        listener.stateUpdateHandler = { [weak self] state in
+        token = try Self.loadKey(dir.appendingPathComponent("bridge.key"))
+        listener.stateUpdateHandler = { state in
             switch state {
-            case .ready:
-                guard let self else { return }
-                do {
-                    let temp = dir.appendingPathComponent(UUID().uuidString)
-                    guard FileManager.default.createFile(atPath: temp.path, contents: Data(self.token.utf8),
-                        attributes: [.posixPermissions: 0o600]), rename(temp.path, key.path) == 0
-                    else { throw CocoaError(.fileWriteUnknown) }
-                    print("Winglet bridge ready on 127.0.0.1:8765")
-                } catch {
-                    self.listener.cancel()
-                    print("Winglet bridge: could not provision local key")
-                }
+            case .ready: print("Winglet bridge ready on 127.0.0.1:8765")
             case .failed(let error): print("Winglet bridge listener failed: \(error)")
             default: break
             }
@@ -46,6 +33,49 @@ final class BridgeServer {
             self.receive(connection, Data())
         }
         listener.start(queue: queue)
+    }
+
+    private static func loadKey(_ url: URL) throws -> String {
+        // Never replace an existing credential, even if another launch wins creation.
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        if fd >= 0 {
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            let key = UUID().uuidString + UUID().uuidString
+            guard fchmod(fd, 0o600) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+            try file.write(contentsOf: Data(key.utf8))
+            try file.close()
+            return key
+        }
+        guard errno == EEXIST else { throw CocoaError(.fileWriteUnknown) }
+        let existing = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard existing >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        let file = FileHandle(fileDescriptor: existing, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(existing, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
+              info.st_mode & S_IFMT == S_IFREG, info.st_size == 72,
+              (info.st_mode & 0o7777 == 0o600 || fchmod(existing, 0o600) == 0),
+              let data = try file.read(upToCount: 72), data.count == 72,
+              let key = String(data: data, encoding: .ascii),
+              UUID(uuidString: String(key.prefix(36))) != nil,
+              UUID(uuidString: String(key.suffix(36))) != nil
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return key
+    }
+
+    private static func allowedHost(_ value: String) -> Bool {
+        guard value.utf8.count <= 259, value.utf8.allSatisfy({ $0 < 128 }) else { return false }
+        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count == 2 {
+            guard parts[1].allSatisfy({ $0.isNumber }), let port = UInt16(parts[1]), port > 0 else { return false }
+        } else if parts.count != 1 { return false }
+        let host = parts[0].lowercased()
+        if host == "127.0.0.1" || host == "localhost" { return true }
+        guard host.count <= 253, host.hasSuffix(".ts.net") else { return false }
+        return host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
+            (1...63).contains(label.count) && label.first != "-" && label.last != "-" &&
+                label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
+        }
     }
 
     private func receive(_ connection: NWConnection, _ previous: Data) {
@@ -72,7 +102,7 @@ final class BridgeServer {
                 }
                 headers[pair[0].lowercased()] = pair[1].trimmingCharacters(in: .whitespaces)
             }
-            guard ["127.0.0.1:8765","localhost:8765"].contains(headers["host"] ?? ""),
+            guard Self.allowedHost(headers["host"] ?? ""),
                   headers["origin"] == nil, headers["authorization"] == "Bearer " + self.token else {
                 self.send(connection, "403 Forbidden"); return
             }
